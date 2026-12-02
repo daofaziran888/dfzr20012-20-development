@@ -49,6 +49,24 @@ class ReplacementService(BaseModuleService):
                 "_replacement_id": replacement.get("id"),
                 "_replacement_code": replacement.get("登记编号", ""),
             }
+            # 由签方定向稿转化的修正建议：采纳即消费其证据范围，审批节点必须携带
+            # 范围快照与可签发接收方，供审批人核对能接收哪些论点、签发给谁。
+            for scope_key in (
+                "_party_draft_id",
+                "_party_draft_code",
+                "_evidence_scope",
+                "_allowed_recipients",
+                "_target_party",
+            ):
+                if scope_key in replacement:
+                    approval_record[scope_key] = replacement.get(scope_key)
+            allowed_recipients = replacement.get("_allowed_recipients") or []
+            if allowed_recipients:
+                approval_record["签发接收方"] = "、".join(allowed_recipients)
+                approval_record["备注说明"] += (
+                    f"\n定向稿 {replacement.get('_party_draft_code', '')} "
+                    f"证据范围已消费，可签发接收方：{'、'.join(allowed_recipients)}"
+                )
             approval_rows.append(approval_record)
 
     def get_suggestions_for_contract(self, contract_name: str) -> list[dict[str, Any]]:

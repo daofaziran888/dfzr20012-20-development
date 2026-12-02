@@ -69,6 +69,51 @@ npm run dev
 | 外聘意见 | `external_opinion` | 意见书 | 律所名称、出具日期、法律意见 |
 | 案例库 | `knowledge` | 案例 | 案例名称、案由分类、裁判结果 |
 
+## 签约方定向修订稿（`party_info` 新增能力）
+
+签约方信息模块新增“按签约方身份生成定向修订草稿”的能力，领域逻辑集中在
+`backend/app/services/party_draft.py`，HTTP 接口在 `backend/app/routers/party_draft.py`
+（路由先于通用资源路由注册，前缀 `/api/party`），前端入口为侧边栏「签方定向稿」（路由 `/party-draft`，
+页面 `frontend/src/views/PartyDraftView.vue`，API 封装 `frontend/src/api/party-draft.ts`）。
+
+核心规则与场景不变量：
+
+- **授权片段检索**：`GET /api/party/evidence`（带 `agent_id`、`acting_party` 时返回当前可用性）
+  与 `GET /api/party/evidence/search` 只返回当前身份下经授权的片段；片段带论点、原文版本、
+  版本哈希、归属方（甲方私有 / 公开）与依据类型（如报价论点的独立公开依据）。
+- **按实际受理对象确定证据范围**：`POST /api/party/drafts/generate` 以受理申请
+  （`/api/party/intakes`，种子申请 `PA-2026-0001`）的“当前受理对象 + 当前有效授权”实时重算范围；
+  未转交时不能按另一签约方身份生成（`ACCEPTANCE_SCOPE_MISMATCH`）。
+- **旧稿不得承接受限引文**：`base_draft_id` 只借论点结构，引文一律回片段库按当前授权重新解析；
+  显式 `inherit_quotes_from_draft_id` 命中当前无权片段时返回 `INHERIT_RESTRICTED_QUOTE_FORBIDDEN`（403）。
+- **版本可识别、内外分离**：签方修订稿（`party_draft`）与内部方案（`party_internal_plan`）
+  分别记录各自实际使用的 `片段编号 + 原文版本 + 版本哈希`；`internal_only` 内部参考摘录只进内部方案，
+  生成时即被拦截，外发正文还会做一次脱敏替换，绝不把内部参考摘录塞进外发稿。
+- **幂等外发**：`POST /api/party/drafts/{id}/dispatch` 必须带 `idempotency_key`；同一键只建一条
+  `party_dispatch` 记录，授权变更后的重试返回首次记录（`replayed=true`）且内容快照不变；
+  授权变更后用新键外发旧稿会被 `AUTHORIZATION_CHANGED`（403）拦截；接收方还必须在证据范围的
+  `可签发接收方` 内（含甲方私有保密论点的稿仅可签发甲方，仅含公开报价依据的稿可签发甲、乙双方）。
+- **采纳即消费证据范围**：`POST /api/party/drafts/{id}/adopt` 或
+  `POST /api/party/intakes/{id}/submit-review` 把定向稿转为 `replacement` 修正建议并执行
+  「采纳建议」，证据范围快照与 `可签发接收方` 随链路复制到 `approval` 审批节点；定向稿一次性消费，
+  重复采纳返回同一审批，不产生第二条链路。
+- **审批核对包**：`GET /api/party/approvals/{id}/review-package` 返回审批可接收的论点（含公开依据与
+  版本）、被拒绝内容及原因码、合同事实（沿用原申请、无须重录）和可签发接收方；审批通过仍走既有
+  `POST /api/approval/{id}/actions` 并自动生成签章记录。
+- **有权法务复核原记录**：`GET /api/party/drafts/{id}/original?reviewer_agent_id=agent-wang`
+  要求复核代理具备「有权法务/合规复核」角色，返回含保密与报价两个论点的原始稿件与内部证据包并写
+  复核审计；普通代理经 `GET /api/party/drafts/{id}?agent_id=...&acting_party=...` 只能拿到按当前
+  范围脱敏的视图（保密论点不可见）。
+- `POST /api/party/scenario/reset` 可把 `party_*` 集合及本能力产生的修正建议/审批/签章链路重置为
+  种子状态，供界面“一键演练完整场景”反复验收。
+
+完整叙事场景的服务级验收见 `backend/tests/test_party_draft.py`（5 个用例，覆盖上述全部不变量）；
+运行：
+
+```bash
+cd backend && .venv/bin/python -m pytest tests/ -q
+```
+
 ## 约定
 
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。
